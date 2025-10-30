@@ -20,24 +20,51 @@ def train_model(
     optimizer: torch.optim.Optimizer,
     device: torch.device,
     epochs: int = 10,
+    grad_accum_steps: int = 1,
+    use_amp: bool = True,
 ) -> SmallLLM:
+    """Train with optional gradient accumulation and mixed precision."""
     model.train()
     criterion = nn.CrossEntropyLoss()
+    scaler = torch.cuda.amp.GradScaler(enabled=use_amp and device.type == "cuda")
+
+    global_step = 0
     for epoch in range(epochs):
         total_loss = 0.0
+        optimizer.zero_grad(set_to_none=True)
         for batch_idx, (x, y) in enumerate(train_loader):
-            x, y = x.to(device), y.to(device)
-            logits = model(x)
-            loss = criterion(logits.view(-1, logits.size(-1)), y.view(-1))
-            optimizer.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
-            total_loss += loss.item()
+            x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+
+            with torch.cuda.amp.autocast(enabled=use_amp and device.type == "cuda"):
+                logits = model(x)
+                loss = criterion(logits.view(-1, logits.size(-1)), y.view(-1))
+                # Normalize for gradient accumulation
+                loss = loss / max(1, grad_accum_steps)
+
+            if scaler.is_enabled():
+                scaler.scale(loss).backward()
+            else:
+                loss.backward()
+
+            if (batch_idx + 1) % max(1, grad_accum_steps) == 0:
+                if scaler.is_enabled():
+                    scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                if scaler.is_enabled():
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
+                optimizer.zero_grad(set_to_none=True)
+                global_step += 1
+
+            total_loss += loss.item() * max(1, grad_accum_steps)
+
             if (batch_idx + 1) % 100 == 0:
                 print(
-                    f"Epoch {epoch+1}/{epochs}, Batch {batch_idx+1}/{len(train_loader)}, Loss: {loss.item():.4f}"
+                    f"Epoch {epoch+1}/{epochs}, Batch {batch_idx+1}/{len(train_loader)}, Loss: {loss.item() * max(1, grad_accum_steps):.4f}"
                 )
+
         avg_loss = total_loss / max(1, len(train_loader))
         print(f"Epoch {epoch+1}/{epochs} completed. Average Loss: {avg_loss:.4f}\n")
     return model
@@ -59,6 +86,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--prompt", type=str, default="The ")
     parser.add_argument("--max-new-tokens", type=int, default=200)
     parser.add_argument("--save-path", type=Path, default=Path("models/small_llm.pth"))
+    parser.add_argument("--grad-accum-steps", type=int, default=1, help="Accumulate this many steps before optimizer step")
+    parser.add_argument("--no-amp", action="store_true", help="Disable automatic mixed precision even on CUDA")
     args = parser.parse_args(argv)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -101,7 +130,15 @@ def main(argv: list[str] | None = None) -> None:
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
 
     print("Starting training...")
-    model = train_model(model, train_loader, optimizer, device, epochs=args.epochs)
+    model = train_model(
+        model,
+        train_loader,
+        optimizer,
+        device,
+        epochs=args.epochs,
+        grad_accum_steps=args.grad_accum_steps,
+        use_amp=(not args.no_amp),
+    )
 
     print("\n" + "=" * 50)
     print("GENERATING SAMPLE TEXT")
@@ -137,4 +174,3 @@ def main(argv: list[str] | None = None) -> None:
 
 if __name__ == "__main__":
     main()
-

@@ -49,6 +49,8 @@ Useful flags:
 - `--d-ff` (default 512)
 - `--lr` (default 3e-4)
 - `--dropout` (default 0.1)
+- `--grad-accum-steps` accumulate steps to emulate larger batch
+- `--no-amp` disable mixed precision (enabled by default on CUDA)
 - `--prompt` seed text for generation
 - `--max-new-tokens` tokens to generate after training
 - `--save-path` checkpoint path (default `models/small_llm.pth`)
@@ -67,11 +69,24 @@ Tuning:
 - `--temperature` (higher = more random)
 - `--top-k` (restrict sampling to top-k tokens)
 
+Or use the unified CLI (supports interactive prompt if `--prompt` is omitted):
+
+```
+python -m small_llm generate --checkpoint models/small_llm.pth --max-new-tokens 200
+```
+
 ## Notes
 
 - Windows-friendly: `num_workers=0` is set in `small_llm/train.py` so DataLoader works without fork.
 - GPU is optional. If available, training runs on CUDA automatically.
 - This is character-level, so coherence improves with longer training and/or larger model settings.
+
+## GPU Tips
+
+- 4GB VRAM recommended command:
+  - `python -m small_llm train --epochs 15 --seq-length 128 --batch-size 8 --grad-accum-steps 4`
+- Mixed precision (AMP) is on by default on CUDA, reducing memory and speeding up training.
+- Increase `--epochs` rather than `--seq-length` if you run out of memory.
 
 ## Files
 
